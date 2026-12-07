@@ -51,6 +51,35 @@ function logFailure(context, error) {
   return result(500, { error: 'The campaign request could not be completed.' })
 }
 
+app.http('health', {
+  route: 'health',
+  methods: ['GET'],
+  authLevel: 'anonymous',
+  handler: async (request, context) => {
+    const configured = Boolean(process.env.SQL_CONNECTION_STRING)
+    if (!configured) {
+      return result(500, { ok: false, sqlConnectionConfigured: false, error: 'SQL_CONNECTION_STRING_MISSING' })
+    }
+
+    try {
+      const pool = await getPool()
+      await pool.request().query('SELECT 1 AS connected;')
+      return result(200, { ok: true, sqlConnectionConfigured: true, databaseConnection: 'ok' })
+    } catch (error) {
+      context.error('SQL health check failed.', error)
+      const safeCode = typeof error.code === 'string' ? error.code : 'SQL_CONNECTION_FAILED'
+      const safeNumber = Number.isInteger(error.number) ? error.number : undefined
+      return result(500, {
+        ok: false,
+        sqlConnectionConfigured: true,
+        databaseConnection: 'failed',
+        errorCode: safeCode,
+        ...(safeNumber !== undefined ? { sqlErrorNumber: safeNumber } : {}),
+      })
+    }
+  },
+})
+
 app.http('campaigns', {
   route: 'campaigns',
   methods: ['GET', 'POST'],
