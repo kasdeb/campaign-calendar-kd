@@ -20,7 +20,7 @@ export default function App() {
   useEffect(() => {
     fetch('/.auth/me')
       .then(response => response.ok ? response.json() : [])
-      .then(users => setUser(users[0] ?? null))
+      .then(payload => setUser(payload?.clientPrincipal ?? (Array.isArray(payload) ? payload[0] ?? null : null)))
       .catch(() => setUser(null))
   }, [])
 
