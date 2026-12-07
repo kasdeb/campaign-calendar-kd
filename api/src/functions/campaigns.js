@@ -42,6 +42,8 @@ function mapCampaign(row) {
       timeZoneId: row.TimeZoneId,
       audience: row.Audience,
       notes: row.Notes,
+      attachmentName: row.AttachmentName,
+      attachmentContentType: row.AttachmentContentType,
     },
   }
 }
@@ -96,7 +98,8 @@ app.http('campaigns', {
           .input('start', sql.DateTimeOffset(0), start)
           .input('end', sql.DateTimeOffset(0), end)
           .query(`
-            SELECT Id, Title, StartAt, EndAt, TimeZoneId, Status, Audience, Notes
+            SELECT Id, Title, StartAt, EndAt, TimeZoneId, Status, Audience, Notes,
+                   AttachmentName, AttachmentContentType
             FROM dbo.Campaigns
             WHERE StartAt < @end AND (EndAt IS NULL OR EndAt >= @start)
             ORDER BY StartAt;
@@ -113,6 +116,13 @@ app.http('campaigns', {
         return result(400, { error: 'Provide a title up to 200 characters and a valid send time.' })
       }
 
+      let attachment = null
+      if (body.attachment?.data) {
+        const data = Buffer.from(body.attachment.data, 'base64')
+        if (data.length > 5 * 1024 * 1024) return result(413, { error: 'Attachments must be 5 MB or smaller.' })
+        attachment = { data, name: String(body.attachment.name || 'attachment').slice(0, 255), type: String(body.attachment.contentType || 'application/octet-stream').slice(0, 127) }
+      }
+
       const inserted = await pool.request()
         .input('title', sql.NVarChar(200), title)
         .input('startAt', sql.DateTimeOffset(0), startAt)
@@ -121,11 +131,16 @@ app.http('campaigns', {
         .input('status', sql.NVarChar(20), status)
         .input('audience', sql.NVarChar(200), typeof body.audience === 'string' ? body.audience.slice(0, 200) : null)
         .input('notes', sql.NVarChar(2000), typeof body.notes === 'string' ? body.notes.slice(0, 2000) : null)
+        .input('attachmentName', sql.NVarChar(255), attachment?.name ?? null)
+        .input('attachmentContentType', sql.NVarChar(127), attachment?.type ?? null)
+        .input('attachmentData', sql.VarBinary(sql.MAX), attachment?.data ?? null)
         .query(`
-          INSERT INTO dbo.Campaigns (Title, StartAt, EndAt, TimeZoneId, Status, Audience, Notes)
+          INSERT INTO dbo.Campaigns (Title, StartAt, EndAt, TimeZoneId, Status, Audience, Notes, AttachmentName, AttachmentContentType, AttachmentData)
           OUTPUT INSERTED.Id, INSERTED.Title, INSERTED.StartAt, INSERTED.EndAt,
-                 INSERTED.TimeZoneId, INSERTED.Status, INSERTED.Audience, INSERTED.Notes
-          VALUES (@title, @startAt, @endAt, @timeZoneId, @status, @audience, @notes);
+                 INSERTED.TimeZoneId, INSERTED.Status, INSERTED.Audience, INSERTED.Notes,
+                 INSERTED.AttachmentName, INSERTED.AttachmentContentType
+          VALUES (@title, @startAt, @endAt, @timeZoneId, @status, @audience, @notes,
+                  @attachmentName, @attachmentContentType, @attachmentData);
         `)
       return result(201, mapCampaign(inserted.recordset[0]))
     } catch (error) {
@@ -171,6 +186,13 @@ app.http('campaignById', {
         return result(400, { error: 'Campaign name must be between 1 and 200 characters.' })
       }
 
+      let attachment = null
+      if (body.attachment?.data) {
+        const data = Buffer.from(body.attachment.data, 'base64')
+        if (data.length > 5 * 1024 * 1024) return result(413, { error: 'Attachments must be 5 MB or smaller.' })
+        attachment = { data, name: String(body.attachment.name || 'attachment').slice(0, 255), type: String(body.attachment.contentType || 'application/octet-stream').slice(0, 127) }
+      }
+
       const updated = await pool.request()
         .input('id', sql.Int, id)
         .input('startAt', sql.DateTimeOffset(0), startAt)
@@ -182,6 +204,10 @@ app.http('campaignById', {
         .input('notes', sql.NVarChar(2000), fields.notes)
         .input('updateAudience', sql.Bit, Object.hasOwn(body, 'audience'))
         .input('updateNotes', sql.Bit, Object.hasOwn(body, 'notes'))
+        .input('attachmentName', sql.NVarChar(255), attachment?.name ?? null)
+        .input('attachmentContentType', sql.NVarChar(127), attachment?.type ?? null)
+        .input('attachmentData', sql.VarBinary(sql.MAX), attachment?.data ?? null)
+        .input('updateAttachment', sql.Bit, Boolean(attachment) || body.removeAttachment === true)
         .query(`
           UPDATE dbo.Campaigns
           SET StartAt = @startAt, EndAt = @endAt,
@@ -190,12 +216,44 @@ app.http('campaignById', {
               Status = COALESCE(@status, Status),
               Audience = CASE WHEN @updateAudience = 1 THEN @audience ELSE Audience END,
               Notes = CASE WHEN @updateNotes = 1 THEN @notes ELSE Notes END,
+              AttachmentName = CASE WHEN @updateAttachment = 1 THEN @attachmentName ELSE AttachmentName END,
+              AttachmentContentType = CASE WHEN @updateAttachment = 1 THEN @attachmentContentType ELSE AttachmentContentType END,
+              AttachmentData = CASE WHEN @updateAttachment = 1 THEN @attachmentData ELSE AttachmentData END,
               UpdatedAt = SYSUTCDATETIME()
           OUTPUT INSERTED.Id, INSERTED.Title, INSERTED.StartAt, INSERTED.EndAt,
-                 INSERTED.TimeZoneId, INSERTED.Status, INSERTED.Audience, INSERTED.Notes
+                 INSERTED.TimeZoneId, INSERTED.Status, INSERTED.Audience, INSERTED.Notes,
+                 INSERTED.AttachmentName, INSERTED.AttachmentContentType
           WHERE Id = @id;
         `)
       return updated.recordset.length ? result(200, mapCampaign(updated.recordset[0])) : result(404, { error: 'Campaign not found.' })
+    } catch (error) {
+      return logFailure(context, error)
+    }
+  },
+})
+
+app.http('campaignAttachment', {
+  route: 'campaigns/{id:int}/attachment',
+  methods: ['GET'],
+  authLevel: 'anonymous',
+  handler: async (request, context) => {
+    try {
+      const pool = await getPool()
+      const found = await pool.request().input('id', sql.Int, Number(request.params.id)).query(`
+        SELECT AttachmentName, AttachmentContentType, AttachmentData
+        FROM dbo.Campaigns WHERE Id = @id;
+      `)
+      const attachment = found.recordset[0]
+      if (!attachment?.AttachmentData) return result(404, { error: 'Attachment not found.' })
+      return {
+        status: 200,
+        headers: {
+          'Content-Type': attachment.AttachmentContentType || 'application/octet-stream',
+          'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(attachment.AttachmentName || 'attachment')}`,
+          'Cache-Control': 'no-store',
+        },
+        body: attachment.AttachmentData,
+      }
     } catch (error) {
       return logFailure(context, error)
     }
