@@ -160,13 +160,37 @@ app.http('campaignById', {
         return result(400, { error: 'Provide a valid send time.' })
       }
 
+      const fields = {
+        title: typeof body.title === 'string' ? body.title.trim() : null,
+        timeZoneId: typeof body.timeZoneId === 'string' ? body.timeZoneId.slice(0, 64) : null,
+        status: statuses.has(body.status) ? body.status : null,
+        audience: typeof body.audience === 'string' ? body.audience.slice(0, 200) : null,
+        notes: typeof body.notes === 'string' ? body.notes.slice(0, 2000) : null,
+      }
+      if (fields.title !== null && (!fields.title || fields.title.length > 200)) {
+        return result(400, { error: 'Campaign name must be between 1 and 200 characters.' })
+      }
+
       const updated = await pool.request()
         .input('id', sql.Int, id)
         .input('startAt', sql.DateTimeOffset(0), startAt)
         .input('endAt', sql.DateTimeOffset(0), endAt)
+        .input('title', sql.NVarChar(200), fields.title)
+        .input('timeZoneId', sql.NVarChar(64), fields.timeZoneId)
+        .input('status', sql.NVarChar(20), fields.status)
+        .input('audience', sql.NVarChar(200), fields.audience)
+        .input('notes', sql.NVarChar(2000), fields.notes)
+        .input('updateAudience', sql.Bit, Object.hasOwn(body, 'audience'))
+        .input('updateNotes', sql.Bit, Object.hasOwn(body, 'notes'))
         .query(`
           UPDATE dbo.Campaigns
-          SET StartAt = @startAt, EndAt = @endAt, UpdatedAt = SYSUTCDATETIME()
+          SET StartAt = @startAt, EndAt = @endAt,
+              Title = COALESCE(@title, Title),
+              TimeZoneId = COALESCE(@timeZoneId, TimeZoneId),
+              Status = COALESCE(@status, Status),
+              Audience = CASE WHEN @updateAudience = 1 THEN @audience ELSE Audience END,
+              Notes = CASE WHEN @updateNotes = 1 THEN @notes ELSE Notes END,
+              UpdatedAt = SYSUTCDATETIME()
           OUTPUT INSERTED.Id, INSERTED.Title, INSERTED.StartAt, INSERTED.EndAt,
                  INSERTED.TimeZoneId, INSERTED.Status, INSERTED.Audience, INSERTED.Notes
           WHERE Id = @id;
