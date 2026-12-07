@@ -1,19 +1,21 @@
 # Campaign Calendar
 
-React + Vite + FullCalendar starter for planning and tracking email campaigns.
+React + Vite + FullCalendar for planning and tracking email campaigns. The React app calls an Azure Functions API deployed with Azure Static Web Apps; the API reads and writes campaign rows in Azure SQL.
 
-## Run locally
+## Run the frontend locally
 
 ```sh
 npm install
 npm run dev
 ```
 
-This first version uses sample data in browser memory. The next step is to connect an API and database; credentials must stay on the server, never in the React app.
+The production SQL connection string belongs in the Static Web App's backend environment variables as `SQL_CONNECTION_STRING`. Never put it in React code or commit it to GitHub.
 
 ## Azure Static Web Apps
 
-Build command: `npm run build`
-App location: `/`
-API location: leave empty for now
-Output location: `dist`
+- App location: `/`
+- API location: `api`
+- Output location: `dist`
+- Managed API runtime: Node.js 22 (set in `public/staticwebapp.config.json`)
+
+The API routes require a signed-in user. The app uses the Static Web Apps Microsoft sign-in flow and restricts `/api/*` to the `authenticated` role.
